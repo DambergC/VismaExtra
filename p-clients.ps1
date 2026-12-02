@@ -1,6 +1,29 @@
-# Example usage:
-# .\p-clients.ps1 -Customer BIGRAM
-# .\p-clients.ps1 -Customer BIGRAM -SqlServer SQL01 -OutFile ./client-params.txt
+<#
+.SYNOPSIS
+Generates installation command lines for Visma PPP, PUD and PFH clients.
+.DESCRIPTION
+Builds command lines using the supplied customer, SQL server, version,
+instance and base path. Prints the commands or writes them to a text file.
+It does not run the installers.
+.PARAMETER Customer
+Customer name used in paths, connection names and database names.
+.PARAMETER SqlServer
+SQL server name for the PUD command. Default: SQL-SERVER-NAME.
+.PARAMETER Version
+Version used in the MSI filenames. Default: 26100.
+.PARAMETER InstanceId
+Instance ID used in the MSI properties and transform. Default: 1.
+.PARAMETER BasePath
+Base path for the client and Neptune folders. Default: C:\Visma\Programs.
+.PARAMETER OutFile
+Optional output file. Existing file contents are overwritten.
+.EXAMPLE
+.\p-clients.ps1 -Customer BIGRAM -SqlServer SQL01
+.EXAMPLE
+.\p-clients.ps1 -Customer BIGRAM -SqlServer SQL01 -OutFile .\client-params.txt
+.NOTES
+Creator: John Hammarroth
+#>
 
 param(
     [Parameter(Mandatory = $true)]

@@ -1,16 +1,54 @@
 # VismaExtra
 
-En samling skript. [`FolderSettings.ps1`](FolderSettings.ps1) säkerhetskopierar och återställer NTFS-säkerhet för en lokal mapp och inställningar för SMB-delningar som pekar direkt på mappen.
+En samling skript:
+
+- [`p-clients.ps1`](p-clients.ps1) skapar installationskommandon för Visma-klienterna PPP, PUD och PFH.
+- [`FolderSettings.ps1`](FolderSettings.ps1) säkerhetskopierar och återställer NTFS-säkerhet för en lokal mapp och inställningar för SMB-delningar som pekar direkt på mappen.
+
+## p-clients.ps1
+
+**Skapare:** John Hammarroth.
+
+Skriptet genererar en kommandorad per klient med kundnamn, installationssökvägar, Neptune-inställningar och instansinformation. För PUD används även SQL-servern och databasnamnen. Resultatet visas i konsolen eller sparas i en textfil. **Skriptet installerar inte klienterna och kör inga MSI-filer.**
+
+Kör i PowerShell från katalogen där skriptet finns och ersätt värdena med dem som gäller för miljön:
+
+```powershell
+.\p-clients.ps1 -Customer 'BIGRAM' -SqlServer 'SQL01'
+```
+
+För att spara resultatet:
+
+```powershell
+.\p-clients.ps1 -Customer 'BIGRAM' -SqlServer 'SQL01' `
+    -Version '26100' -InstanceId '1' `
+    -BasePath 'C:\Visma\Programs' -OutFile '.\client-params.txt'
+```
+
+`OutFile` skrivs över om filen redan finns; katalogen måste finnas. Utan `OutFile` skrivs resultatet till konsolen. Utdata innehåller rubrikerna `PPP`, `PUD` och `PFH` samt en kommandorad efter varje rubrik.
+
+| Parameter | Beskrivning |
+|---|---|
+| `Customer` | Obligatoriskt kundnamn, som används i bland annat sökvägar, anslutningsnamn och databasnamn. |
+| `SqlServer` | SQL-server för PUD. Standardvärdet `SQL-SERVER-NAME` är en platshållare och bör ersättas. |
+| `Version` | Versionsnummer i MSI-filnamnen. Standard: `26100`. |
+| `InstanceId` | Instans-ID för MSI-egenskaper och transform. Standard: `1`. |
+| `BasePath` | Grundsökväg för klienter och Neptune. Standard: `C:\Visma\Programs`. |
+| `OutFile` | Valfri sökväg för textfilen med kommandona. |
+
+Granska utdata och verifiera installationsvärden, MSI-filer och instanstransform mot installationens instruktioner innan kommandona används separat. De genererade raderna hänvisar till MSI-filer i den aktuella arbetskatalogen, använder tyst installation (`/qn`) och anger loggfilerna `PPP_Win.log`, `PUD_Win.log` och `PFH_Win.log`. Mer hjälp finns via `Get-Help .\p-clients.ps1 -Full`.
+
+## FolderSettings.ps1
 
 **Skriptet säkerhetskopierar inte filernas innehåll.** Använd separat säkerhetskopiering för data.
 
-## Viktigt före återställning
+### Viktigt före återställning
 
 **Återställning ändrar behörigheter på hela mappträdet.** Alla befintliga undermappar och filer återställs till att ärva behörigheter från den återställda mappen: uttryckliga behörigheter och blockerad arvtagning tas bort. Barnobjektens ägare behålls. Behörigheter som gäller enbart själva mappen ärvs inte av undermappar och filer.
 
 Återställningen är inte transaktionell. Om ett steg misslyckas kan tidigare ändringar redan ha genomförts. Kontrollera konsekvenserna och testa först i en labbmiljö. Kör `-WhatIf` för att se den planerade ändringen utan att utföra den.
 
-## Förutsättningar
+### Förutsättningar
 
 - Windows PowerShell 5.1 på Windows, startat **som administratör**, på den dator där mappen och delningarna finns.
 - PowerShell-modulen `SmbShare` och tillgång till `icacls.exe`.
@@ -18,7 +56,7 @@ En samling skript. [`FolderSettings.ps1`](FolderSettings.ps1) säkerhetskopierar
 - En befintlig katalog för XML-filen, utanför den mapp som säkerhetskopieras. Välj ett nytt filnamn: en befintlig backup skrivs inte över.
 - Vid säkerhetskopiering av granskningsinställningar krävs behörigheten **Hantera gransknings- och säkerhetslogg**. Återställning av ägare kan även kräva **Återställ filer och kataloger**.
 
-## Säkerhetskopiera inställningar
+### Säkerhetskopiera inställningar
 
 Öppna Windows PowerShell som administratör och gå till katalogen där skriptet ligger. Anpassa sökvägarna:
 
@@ -42,7 +80,7 @@ För att även inkludera mappens granskningsinställningar (SACL), ange `-Includ
 
 Skydda XML-filen mot obehörig åtkomst och ändring. Den innehåller säkerhetsinställningar och kontonas SID. Återställ bara en backup som du litar på.
 
-## Återställ inställningar
+### Återställ inställningar
 
 Mappen måste redan finnas på **samma lokala sökväg** som sparades i XML-filen. Innehållet måste återställas separat. Kör på målservern och granska först den planerade ändringen:
 
@@ -62,7 +100,7 @@ Bekräfta när PowerShell frågar. Skriptet återställer och verifierar mappens
 
 Återställning till en annan dator stöds om samma lokala sökväg finns där. Kontonas SID återställs oförändrade; lokala konton från källdatorn kanske inte kan lösas upp eller ge åtkomst på måldatorn. Ärvda behörigheter beror på den aktuella överordnade mappens ACL. Kontrollera behörigheter och åtkomst efter återställning.
 
-## Parametrar
+### Parametrar
 
 | Parameter | Användning |
 |---|---|
@@ -73,7 +111,7 @@ Bekräfta när PowerShell frågar. Skriptet återställer och verifierar mappens
 | `-WhatIf` | Visar den planerade skrivningen eller återställningen utan att utföra den. |
 | `-Confirm` | Begär bekräftelse före åtgärden. |
 
-## Begränsningar
+### Begränsningar
 
 - Skriptet sparar inte innehåll, individuella ACL:er på barnobjekt eller den överordnade mappens ACL.
 - Endast SMB-delningar som pekar direkt på målmappen omfattas. DFS, klustrade, administrativa och tillfälliga delningar samt serverövergripande SMB-konfiguration ingår inte. Upptäcks en direkt delning som inte stöds avbryts säkerhetskopieringen.

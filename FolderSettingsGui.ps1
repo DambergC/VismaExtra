@@ -133,8 +133,12 @@ function ConvertTo-PowerShellLiteral {
 }
 
 function Get-NewBackupXmlPath {
-    param([string] $Directory)
-    $filename = 'FolderSettings-{0}-{1}.xml' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N')
+    param([string] $Directory, [string] $Folder)
+    if ($Folder -notmatch '^[A-Za-z]:\\.+') {
+        throw 'Use an absolute local folder path to generate the backup name.'
+    }
+    $filename = $Folder.Substring(0, 1).ToLowerInvariant() + '-' +
+        ($Folder.Substring(3).TrimEnd('\') -replace '\\', '.') + '.xml'
     return Join-Path $Directory $filename
 }
 
@@ -224,7 +228,7 @@ function Update-Mode {
     $IncludeAudit.IsEnabled = $newMode -eq 'Backup'
     $XmlLabel.Text = if ($newMode -eq 'Backup') { 'Backup directory' } else { 'Settings XML' }
     $WarningText.Text = if ($newMode -eq 'Backup') {
-        'A new XML filename is generated for each backup. Choose a directory outside the folder being backed up.'
+        'The XML filename is based on the folder path. Choose a directory outside the folder being backed up; existing backups are not overwritten.'
     } else {
         'Restore changes permissions throughout the folder tree: explicit child permissions and blocked inheritance are removed. Review the backup carefully. Use Preview only before applying changes.'
     }
@@ -354,7 +358,10 @@ $Run.Add_Click({
                     $target + '\', [StringComparison]::OrdinalIgnoreCase)) {
                 throw 'Choose a backup directory outside the folder being backed up.'
             }
-            $xmlFile = Get-NewBackupXmlPath $directory
+            $xmlFile = Get-NewBackupXmlPath -Directory $directory -Folder $target
+            if (Test-Path -LiteralPath $xmlFile) {
+                throw "Backup already exists: $xmlFile. Move or rename it, or choose another backup directory."
+            }
         } else {
             $xmlFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($destination)
             if (-not (Test-Path -LiteralPath $xmlFile -PathType Leaf)) {

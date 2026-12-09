@@ -74,11 +74,16 @@ try {
         [void] $script:capturedLines.Add("${Source}: $Message")
     }
 
-    $first = Get-NewBackupXmlPath $directory
-    $second = Get-NewBackupXmlPath $directory
-    if ($first -eq $second -or [IO.Path]::GetExtension($first) -ne '.xml' -or
-        [IO.Path]::GetDirectoryName($first) -ne $directory) {
-        throw 'Backup XML paths must be unique XML files in the chosen directory.'
+    $names = @(
+        @{ Folder = 'c:\test\test'; Expected = 'c-test.test.xml' },
+        @{ Folder = 'D:\Folder Name\Sub.folder\'; Expected = 'd-Folder Name.Sub.folder.xml' },
+        @{ Folder = 'C:\single'; Expected = 'c-single.xml' }
+    )
+    foreach ($case in $names) {
+        $actual = Get-NewBackupXmlPath -Directory $directory -Folder $case.Folder
+        if ($actual -cne (Join-Path $directory $case.Expected)) {
+            throw "Unexpected backup XML path for $($case.Folder): $actual"
+        }
     }
 
     $mock = Join-Path $directory "script's mock.ps1"

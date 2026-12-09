@@ -61,7 +61,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
         <ColumnDefinition Width="*"/>
         <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
-      <TextBlock Grid.Column="0" Text="Settings XML" VerticalAlignment="Center"/>
+      <TextBlock x:Name="XmlLabel" Grid.Column="0" Text="Backup directory" VerticalAlignment="Center"/>
       <TextBox x:Name="XmlPath" Grid.Column="1" MinWidth="300" Padding="5"/>
       <Button x:Name="BrowseXml" Grid.Column="2" Content="Browse..." Margin="8,0,0,0"
               Padding="12,5"/>
@@ -74,7 +74,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
             Padding="10" Margin="0,0,0,12">
       <TextBlock x:Name="WarningText" TextWrapping="Wrap"/>
     </Border>
-    <GroupBox Grid.Row="6" Header="Output" Margin="0,0,0,12">
+    <GroupBox Grid.Row="6" Header="Operation log" Margin="0,0,0,12">
       <TextBox x:Name="Output" IsReadOnly="True" TextWrapping="Wrap"
                VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
                FontFamily="Consolas" Padding="8"/>
@@ -90,45 +90,102 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
 
 $reader = New-Object System.Xml.XmlNodeReader $xaml
 $window = [Windows.Markup.XamlReader]::Load($reader)
-foreach ($name in 'BackupMode', 'RestoreMode', 'FolderPath', 'BrowseFolder',
+foreach ($name in 'BackupMode', 'RestoreMode', 'FolderPath', 'BrowseFolder', 'XmlLabel',
         'XmlPath', 'BrowseXml', 'IncludeAudit', 'WhatIf', 'WarningText',
         'Output', 'Status', 'Run') {
     Set-Variable -Name $name -Value $window.FindName($name)
 }
 
-function ConvertTo-ProcessArgument {
-    param([Parameter(Mandatory = $true)][string] $Value)
-    $builder = New-Object System.Text.StringBuilder
-    [void] $builder.Append('"')
-    $slashes = 0
-    foreach ($character in $Value.ToCharArray()) {
-        if ($character -eq '\') {
-            $slashes++
-            continue
+function ConvertTo-PowerShellLiteral {
+    param([string] $Value)
+    return "'" + $Value.Replace("'", "''") + "'"
+}
+
+function Get-NewBackupXmlPath {
+    param([string] $Directory)
+    $filename = 'FolderSettings-{0}-{1}.xml' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N')
+    return Join-Path $Directory $filename
+}
+
+function Get-FolderSettingsCommand {
+    param(
+        [string] $ScriptPath,
+        [string] $Mode,
+        [string] $XmlFile,
+        [string] $Folder,
+        [bool] $Audit,
+        [bool] $Preview
+    )
+    @"
+`$parameters = @{
+    Mode = $(ConvertTo-PowerShellLiteral $Mode)
+    XmlPath = $(ConvertTo-PowerShellLiteral $XmlFile)
+    Confirm = `$false
+    WhatIf = `$$($Preview.ToString().ToLowerInvariant())
+}
+$(if ($Folder) { "`$parameters.FolderPath = $(ConvertTo-PowerShellLiteral $Folder)" })
+$(if ($Audit) { '$parameters.IncludeAudit = $true' })
+try {
+    Set-PSDebug -Trace 1
+    & $(ConvertTo-PowerShellLiteral $ScriptPath) @parameters
+} catch {
+    [Console]::Error.WriteLine(`$_.ToString())
+    [Console]::Error.WriteLine(`$_.ScriptStackTrace)
+    exit 1
+} finally {
+    Set-PSDebug -Off
+}
+"@
+}
+
+$script:backupDirectory = Join-Path $env:ProgramData 'FolderSettings\Backups'
+$script:restoreXml = ''
+$script:displayedMode = 'Backup'
+$XmlPath.Text = $script:backupDirectory
+$script:process = $null
+$script:logWriter = $null
+$script:logError = $false
+$script:currentPreview = $false
+$script:stdoutTask = $null
+$script:stderrTask = $null
+$timer = New-Object System.Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromMilliseconds(150)
+
+function Write-OperationLog {
+    param([string] $Message)
+    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'), $Message
+    if ($script:logWriter -and -not $script:logError) {
+        try {
+            $script:logWriter.WriteLine($line)
+            $script:logWriter.Flush()
+        } catch {
+            $script:logError = $true
+            $Output.AppendText("ERROR: Cannot write the operation log: $($_.Exception.Message)`r`n")
         }
-        if ($character -eq '"') {
-            [void] $builder.Append(('\' * (2 * $slashes + 1)))
-            [void] $builder.Append('"')
-        } else {
-            if ($slashes -gt 0) {
-                [void] $builder.Append(('\' * $slashes))
-            }
-            [void] $builder.Append($character)
-        }
-        $slashes = 0
     }
-    if ($slashes -gt 0) {
-        [void] $builder.Append(('\' * (2 * $slashes)))
+    if ($Output.Text.Length -gt 200000) {
+        $Output.Text = $Output.Text.Substring($Output.Text.Length - 100000)
     }
-    [void] $builder.Append('"')
-    return $builder.ToString()
+    $Output.AppendText($line + [Environment]::NewLine)
+    $Output.ScrollToEnd()
 }
 
 function Update-Mode {
-    $isBackup = [bool] $BackupMode.IsChecked
-    $IncludeAudit.IsEnabled = $isBackup
-    $WarningText.Text = if ($isBackup) {
-        'Backups are saved as new files; an existing XML file is never overwritten. Keep the backup outside the folder.'
+    $newMode = if ($BackupMode.IsChecked) { 'Backup' } else { 'Restore' }
+    if ($newMode -ne $script:displayedMode) {
+        if ($script:displayedMode -eq 'Backup') {
+            $script:backupDirectory = $XmlPath.Text
+            $XmlPath.Text = $script:restoreXml
+        } else {
+            $script:restoreXml = $XmlPath.Text
+            $XmlPath.Text = $script:backupDirectory
+        }
+        $script:displayedMode = $newMode
+    }
+    $IncludeAudit.IsEnabled = $newMode -eq 'Backup'
+    $XmlLabel.Text = if ($newMode -eq 'Backup') { 'Backup directory' } else { 'Settings XML' }
+    $WarningText.Text = if ($newMode -eq 'Backup') {
+        'A new XML filename is generated for each backup. Choose a directory outside the folder being backed up.'
     } else {
         'Restore changes permissions throughout the folder tree: explicit child permissions and blocked inheritance are removed. Review the backup carefully. Use Preview only before applying changes.'
     }
@@ -144,140 +201,195 @@ $BrowseFolder.Add_Click({
     if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         $FolderPath.Text = $dialog.SelectedPath
     }
+    $dialog.Dispose()
 })
 
 $BrowseXml.Add_Click({
     if ($BackupMode.IsChecked) {
-        $dialog = New-Object Microsoft.Win32.SaveFileDialog
-        $dialog.Title = 'Choose a new backup XML file'
-        $dialog.Filter = 'XML files (*.xml)|*.xml|All files (*.*)|*.*'
-        $dialog.DefaultExt = '.xml'
-        $dialog.AddExtension = $true
-        $dialog.OverwritePrompt = $false
+        $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dialog.Description = 'Choose a directory for backup XML files'
+        if ($XmlPath.Text) { $dialog.SelectedPath = $XmlPath.Text }
+        if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            $XmlPath.Text = $dialog.SelectedPath
+        }
+        $dialog.Dispose()
     } else {
         $dialog = New-Object Microsoft.Win32.OpenFileDialog
         $dialog.Title = 'Choose a settings backup'
         $dialog.Filter = 'XML files (*.xml)|*.xml|All files (*.*)|*.*'
         $dialog.CheckFileExists = $true
-    }
-    if ($dialog.ShowDialog() -eq $true) {
-        $XmlPath.Text = $dialog.FileName
+        if ($dialog.ShowDialog() -eq $true) { $XmlPath.Text = $dialog.FileName }
     }
 })
 
-$worker = New-Object System.ComponentModel.BackgroundWorker
-$worker.add_DoWork({
-    param($sender, $eventArgs)
-    $info = $eventArgs.Argument
-    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
-    $startInfo.FileName = $info.PowerShell
-    $startInfo.Arguments = $info.Arguments
-    $startInfo.WorkingDirectory = $info.WorkingDirectory
-    $startInfo.UseShellExecute = $false
-    $startInfo.CreateNoWindow = $true
-    $startInfo.RedirectStandardOutput = $true
-    $startInfo.RedirectStandardError = $true
-
-    $process = New-Object System.Diagnostics.Process
-    $process.StartInfo = $startInfo
-    $output = New-Object System.Text.StringBuilder
-    $outputLock = New-Object object
-    $appendOutput = [System.Diagnostics.DataReceivedEventHandler] {
-        param($processSender, $eventArgs)
-        if ($null -ne $eventArgs.Data) {
-            [System.Threading.Monitor]::Enter($outputLock)
-            try { [void] $output.AppendLine($eventArgs.Data) }
-            finally { [System.Threading.Monitor]::Exit($outputLock) }
+function Read-ProcessOutput {
+    param([string] $Stream)
+    $taskName = if ($Stream -eq 'stdout') { 'stdoutTask' } else { 'stderrTask' }
+    $reader = if ($Stream -eq 'stdout') {
+        $script:process.StandardOutput
+    } else {
+        $script:process.StandardError
+    }
+    for ($i = 0; $i -lt 200; $i++) {
+        $task = Get-Variable -Name $taskName -Scope Script -ValueOnly
+        if ($null -eq $task -or -not $task.IsCompleted) { break }
+        try {
+            $line = $task.GetAwaiter().GetResult()
+            if ($null -eq $line) {
+                Set-Variable -Name $taskName -Scope Script -Value $null
+                break
+            }
+            Write-OperationLog ("{0}: {1}" -f $Stream, $line)
+            Set-Variable -Name $taskName -Scope Script -Value $reader.ReadLineAsync()
+        } catch {
+            Write-OperationLog "ERROR reading ${Stream}: $($_.Exception.Message)"
+            $script:logError = $true
+            Set-Variable -Name $taskName -Scope Script -Value $null
+            break
         }
     }
-    $process.add_OutputDataReceived($appendOutput)
-    $process.add_ErrorDataReceived($appendOutput)
-    if (-not $process.Start()) { throw 'Could not start Windows PowerShell.' }
-    $process.BeginOutputReadLine()
-    $process.BeginErrorReadLine()
-    $process.WaitForExit()
-    $process.WaitForExit()
-    [System.Threading.Monitor]::Enter($outputLock)
-    try { $text = $output.ToString() }
-    finally { [System.Threading.Monitor]::Exit($outputLock) }
-    $eventArgs.Result = [pscustomobject]@{
-        ExitCode = $process.ExitCode
-        Output = $text
+}
+
+$timer.Add_Tick({
+    Read-ProcessOutput 'stdout'
+    Read-ProcessOutput 'stderr'
+    if ($script:process.HasExited -and $null -eq $script:stdoutTask -and $null -eq $script:stderrTask) {
+        $timer.Stop()
+        $exitCode = $script:process.ExitCode
+        Write-OperationLog "Process finished with exit code $exitCode."
+        $script:process.Dispose()
+        $script:process = $null
+        if ($script:logWriter) {
+            try { $script:logWriter.Dispose() }
+            catch {
+                $script:logError = $true
+                $Output.AppendText("ERROR closing operation log: $($_.Exception.Message)`r`n")
+            }
+            $script:logWriter = $null
+        }
+        $Status.Text = if ($script:logError) { 'Finished; log or output error' }
+            elseif ($exitCode -eq 0 -and $script:currentPreview) { 'Preview completed; no changes made' }
+            elseif ($exitCode -eq 0) { 'Completed' }
+            else { "Failed (exit code $exitCode)" }
+        $Run.IsEnabled = $true
+        $BackupMode.IsEnabled = $true
+        $RestoreMode.IsEnabled = $true
     }
-    $process.Dispose()
 })
 
-$worker.add_RunWorkerCompleted({
+$window.Add_Closing({
     param($sender, $eventArgs)
-    $Run.IsEnabled = $true
-    if ($eventArgs.Error) {
-        $Status.Text = 'Failed'
-        $Output.AppendText($eventArgs.Error.Exception.Message + [Environment]::NewLine)
-    } elseif ($eventArgs.Result.ExitCode -eq 0) {
-        $Status.Text = 'Completed'
-        if ($eventArgs.Result.Output) { $Output.AppendText($eventArgs.Result.Output) }
-    } else {
-        $Status.Text = "Failed (exit code $($eventArgs.Result.ExitCode))"
-        if ($eventArgs.Result.Output) { $Output.AppendText($eventArgs.Result.Output) }
+    if ($null -ne $script:process) {
+        $eventArgs.Cancel = $true
+        [System.Windows.MessageBox]::Show('Wait for the operation to finish before closing.',
+            'Folder Settings', [System.Windows.MessageBoxButton]::OK,
+            [System.Windows.MessageBoxImage]::Information) | Out-Null
     }
-    $Output.ScrollToEnd()
 })
 
 $Run.Add_Click({
     $mode = if ($BackupMode.IsChecked) { 'Backup' } else { 'Restore' }
     $folder = $FolderPath.Text.Trim()
-    $xmlFile = $XmlPath.Text.Trim()
-    if (-not $xmlFile) {
-        [System.Windows.MessageBox]::Show('Select an XML settings file.', 'Folder Settings',
-            [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null
-        return
-    }
-    if ($mode -eq 'Backup' -and -not $folder) {
-        [System.Windows.MessageBox]::Show('Select a folder to back up.', 'Folder Settings',
-            [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null
-        return
-    }
-    if ($mode -eq 'Backup' -and (Test-Path -LiteralPath $xmlFile)) {
-        [System.Windows.MessageBox]::Show('The selected XML file already exists. Choose a new filename; backups are never overwritten.',
-            'Folder Settings', [System.Windows.MessageBoxButton]::OK,
-            [System.Windows.MessageBoxImage]::Warning) | Out-Null
-        return
-    }
-    if ($mode -eq 'Restore' -and -not (Test-Path -LiteralPath $xmlFile -PathType Leaf)) {
-        [System.Windows.MessageBox]::Show('The selected XML backup does not exist.', 'Folder Settings',
+    $destination = $XmlPath.Text.Trim()
+    $preview = [bool] $WhatIf.IsChecked
+    $audit = $mode -eq 'Backup' -and [bool] $IncludeAudit.IsChecked
+    try {
+        if (-not $destination) { throw 'Select a backup directory or an XML settings file.' }
+        if ($mode -eq 'Backup') {
+            if (-not $folder) { throw 'Select a folder to back up.' }
+            if ($destination -notmatch '^[A-Za-z]:\\' -or $folder -notmatch '^[A-Za-z]:\\') {
+                throw 'Use absolute local paths for the folder and backup directory.'
+            }
+            $directory = [IO.Path]::GetFullPath($destination).TrimEnd('\')
+            $target = [IO.Path]::GetFullPath($folder).TrimEnd('\')
+            $item = Get-Item -LiteralPath $target -Force -ErrorAction Stop
+            if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                $target -eq [IO.Path]::GetPathRoot($item.FullName).TrimEnd('\')) {
+                throw 'The target must be an existing local directory, not a volume root, junction, or symbolic link.'
+            }
+            if ($directory -eq $target -or $directory.StartsWith(
+                    $target + '\', [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'Choose a backup directory outside the folder being backed up.'
+            }
+            $xmlFile = Get-NewBackupXmlPath $directory
+        } else {
+            $xmlFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($destination)
+            if (-not (Test-Path -LiteralPath $xmlFile -PathType Leaf)) {
+                throw 'The selected XML backup does not exist.'
+            }
+        }
+    } catch {
+        [System.Windows.MessageBox]::Show($_.Exception.Message, 'Folder Settings',
             [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null
         return
     }
     $message = if ($mode -eq 'Restore') {
         "Restore settings from:`n$xmlFile`n`nThis changes permissions on the folder and all existing children. Continue?"
     } else {
-        "Back up settings for:`n$folder`n`nSave a new backup to:`n$xmlFile`n`nContinue?"
+        "Back up settings for:`n$folder`n`nGenerated XML path:`n$xmlFile`n`nContinue?"
     }
+    if ($preview) { $message = "PREVIEW ONLY - no backup or restore will be performed.`n`n" + $message }
     $answer = [System.Windows.MessageBox]::Show($message, 'Confirm ' + $mode,
         [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Warning)
     if ($answer -ne [System.Windows.MessageBoxResult]::Yes) { return }
 
-    $arguments = @(
-        '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-        '-File', (ConvertTo-ProcessArgument $scriptPath),
-        '-Mode', $mode,
-        '-XmlPath', (ConvertTo-ProcessArgument $xmlFile),
-        '-Confirm:$false'
-    )
-    if ($folder) {
-        $arguments += @('-FolderPath', (ConvertTo-ProcessArgument $folder))
-    }
-    if ($mode -eq 'Backup' -and $IncludeAudit.IsChecked) { $arguments += '-IncludeAudit' }
-    if ($WhatIf.IsChecked) { $arguments += '-WhatIf' }
-
     $Output.Clear()
-    $Status.Text = 'Running...'
-    $Run.IsEnabled = $false
-    $worker.RunWorkerAsync([pscustomobject]@{
-        PowerShell = Join-Path $PSHOME 'powershell.exe'
-        Arguments = $arguments -join ' '
-        WorkingDirectory = $PSScriptRoot
-    })
+    $script:logError = $false
+    $script:currentPreview = $preview
+    try {
+        $logDirectory = Join-Path $env:ProgramData 'FolderSettings\Logs'
+        [void] [IO.Directory]::CreateDirectory($logDirectory)
+        $logPath = Join-Path $logDirectory ('FolderSettings-{0}-{1}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N'))
+        $file = New-Object IO.FileStream($logPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+        $script:logWriter = New-Object IO.StreamWriter($file, (New-Object System.Text.UTF8Encoding($false)))
+        Write-OperationLog "Log file: $logPath"
+        Write-OperationLog "Mode: $mode; preview: $preview; include audit: $audit"
+        Write-OperationLog "Folder: $folder"
+        Write-OperationLog "XML: $xmlFile"
+        if ($script:logError) { throw 'Could not write the operation log.' }
+        if ($mode -eq 'Backup' -and -not $preview) {
+            Write-OperationLog "Creating backup directory if needed: $directory"
+            [void] [IO.Directory]::CreateDirectory($directory)
+        }
+        if ($script:logError) { throw 'Could not write the operation log.' }
+
+        $command = Get-FolderSettingsCommand -ScriptPath $scriptPath -Mode $mode `
+            -XmlFile $xmlFile -Folder $folder -Audit $audit -Preview $preview
+        $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+        $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $startInfo.FileName = Join-Path $PSHOME 'powershell.exe'
+        $startInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command `"& ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('$encodedCommand'))))`""
+        $startInfo.WorkingDirectory = $PSScriptRoot
+        $startInfo.UseShellExecute = $false
+        $startInfo.CreateNoWindow = $true
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
+        Write-OperationLog 'Starting original FolderSettings.ps1 with execution tracing.'
+        if ($script:logError) { throw 'Could not write the operation log.' }
+        $script:process = New-Object System.Diagnostics.Process
+        $script:process.StartInfo = $startInfo
+        if (-not $script:process.Start()) { throw 'Could not start Windows PowerShell.' }
+        $script:stdoutTask = $script:process.StandardOutput.ReadLineAsync()
+        $script:stderrTask = $script:process.StandardError.ReadLineAsync()
+        $Status.Text = 'Running...'
+        $Run.IsEnabled = $false
+        $BackupMode.IsEnabled = $false
+        $RestoreMode.IsEnabled = $false
+        $timer.Start()
+    } catch {
+        Write-OperationLog "ERROR: $($_.Exception.Message)"
+        if ($script:process) {
+            $script:process.Dispose()
+            $script:process = $null
+        }
+        if ($script:logWriter) {
+            $script:logWriter.Dispose()
+            $script:logWriter = $null
+        }
+        $Status.Text = 'Failed'
+        [System.Windows.MessageBox]::Show($_.Exception.Message, 'Folder Settings',
+            [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Error) | Out-Null
+    }
 })
 
 Update-Mode

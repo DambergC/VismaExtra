@@ -8,6 +8,10 @@ timestamped operation logs.
 .EXAMPLE
 .\FolderSettingsGui.ps1
 .NOTES
+Author: Christian Damberg
+Company: Telia Cygate AB
+Date: 2026-12-09
+Version: 1.0
 Requires Windows PowerShell 5.1 on Windows. The GUI requests administrator
 privileges when it is not already running elevated. Keep FolderSettings.ps1 in
 the same directory as this script.

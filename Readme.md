@@ -46,7 +46,11 @@ Granska utdata och verifiera installationsvärden, MSI-filer och instanstransfor
 
 Starta `FolderSettingsGui.ps1` i Windows PowerShell 5.1. Gränssnittet begär administratörsbehörighet om det inte redan körs som administratör. `FolderSettings.ps1` måste ligga kvar i samma katalog; GUI:t anropar originalskriptet och ersätter eller ändrar det inte.
 
-Välj **Backup** eller **Restore**, ange mapp och XML-fil och klicka på **Run**. Vid återställning är mappsökvägen valfri; om den anges måste den stämma med sökvägen i backupen. Använd **Preview only (WhatIf)** för att förhandsgranska innan en ändring genomförs. Återställning kan ändra behörigheter på alla undermappar och filer, så granska varningen och backupen noggrant.
+Välj **Backup**, ange mappen och en backupkatalog utanför den. GUI:t skapar ett nytt XML-filnamn automatiskt för varje körning och skapar katalogen vid behov. Standardkatalogen är `%ProgramData%\FolderSettings\Backups`; välj en annan om den ligger i mappen som säkerhetskopieras. Den genererade sökvägen visas före körningen och i loggen. Befintliga backuper skrivs inte över.
+
+Välj **Restore** och en befintlig XML-fil för återställning. Mappsökvägen är valfri; om den anges måste den stämma med sökvägen i backupen. Använd **Preview only (WhatIf)** för att förhandsgranska innan en ändring genomförs; ingen XML-fil eller backupkatalog skapas i förhandsgranskningen. Återställning kan ändra behörigheter på alla undermappar och filer, så granska varningen och backupen noggrant.
+
+Varje bekräftad körning skriver en tidsstämplad logg i `%ProgramData%\FolderSettings\Logs` och visar utdata i fönstret. Loggen innehåller körningssteg genom PowerShell-spårning, sökvägar, skriptutdata och eventuella fel. Spårningen kan ge stora loggar och visar exekverade skriptrader, inte nödvändigtvis varje fils individuella resultat. Skydda både backup- och loggkatalogen mot obehörig åtkomst. Om loggen inte kan skapas startas inte åtgärden; ett skrivfel under körning visas i fönstret.
 
 ### Viktigt före återställning
 

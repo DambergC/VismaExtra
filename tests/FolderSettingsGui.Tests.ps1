@@ -1,0 +1,140 @@
+#requires -Version 5.1
+
+$gui = Join-Path (Split-Path $PSScriptRoot -Parent) 'FolderSettingsGui.ps1'
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($gui, [ref] $tokens, [ref] $errors)
+if ($errors.Count) { throw ($errors | Out-String) }
+foreach ($name in 'ConvertTo-PowerShellLiteral', 'Get-NewBackupXmlPath', 'Get-FolderSettingsCommand', 'Read-ProcessOutput') {
+    $definition = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+    }, $true)
+    if (-not $definition) { throw "Missing function: $name" }
+    Invoke-Expression $definition.Extent.Text
+}
+
+function Write-OperationLog {
+    param([string] $Message)
+    [void] $script:capturedLines.Add($Message)
+}
+
+function Invoke-TestCommand {
+    param([string] $PowerShell, [string] $Command)
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Command))
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $PowerShell
+    $info.Arguments = "-NoProfile -NonInteractive -Command `"& ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('$encoded'))))`""
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($info)
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
+    $process.WaitForExit()
+    $result = [pscustomobject]@{
+        ExitCode = $process.ExitCode
+        Output = $stdout.GetAwaiter().GetResult()
+        ErrorOutput = $stderr.GetAwaiter().GetResult()
+    }
+    $process.Dispose()
+    return $result
+}
+
+$directory = Join-Path ([IO.Path]::GetTempPath()) ("folder-settings-test-" + [guid]::NewGuid().ToString('N'))
+[void] [IO.Directory]::CreateDirectory($directory)
+try {
+    $first = Get-NewBackupXmlPath $directory
+    $second = Get-NewBackupXmlPath $directory
+    if ($first -eq $second -or [IO.Path]::GetExtension($first) -ne '.xml' -or
+        [IO.Path]::GetDirectoryName($first) -ne $directory) {
+        throw 'Backup XML paths must be unique XML files in the chosen directory.'
+    }
+
+    $mock = Join-Path $directory "script's mock.ps1"
+    @'
+[CmdletBinding(SupportsShouldProcess=$true, ConfirmImpact='High')]
+param([string] $Mode, [string] $FolderPath, [string] $XmlPath, [switch] $IncludeAudit)
+if ($Mode -eq 'Restore') { throw 'Mock restore failed' }
+$result = @{
+    Mode = $Mode
+    FolderPath = $FolderPath
+    XmlPath = $XmlPath
+    IncludeAudit = [bool] $IncludeAudit
+    Preview = [bool] $WhatIfPreference
+    ShouldProcess = $PSCmdlet.ShouldProcess('example', 'mock change')
+}
+Write-Output ('RESULT:' + (ConvertTo-Json -Compress -InputObject $result))
+'@ | Set-Content -LiteralPath $mock -Encoding UTF8
+
+    $powershell = (Get-Process -Id $PID).Path
+    $folder = "folder's path; `$notExecuted"
+    $xml = Join-Path $directory "backup's file.xml"
+    $command = Get-FolderSettingsCommand -ScriptPath $mock -Mode Backup -XmlFile $xml `
+        -Folder $folder -Audit $true -Preview $true
+    $child = Invoke-TestCommand -PowerShell $powershell -Command $command
+    if ($child.ExitCode -ne 0) { throw "Backup invocation failed: $($child.ErrorOutput)" }
+    $resultLine = @($child.Output -split '\r?\n' | Where-Object { $_ -match '^RESULT:' })
+    if ($resultLine.Count -ne 1) { throw "Missing invocation output: $($child.Output)" }
+    $result = "$($resultLine[0])".Substring(7) | ConvertFrom-Json
+    if ($result.Mode -ne 'Backup' -or $result.FolderPath -cne $folder -or
+        $result.XmlPath -cne $xml -or -not $result.IncludeAudit -or -not $result.Preview -or $result.ShouldProcess) {
+        throw 'Invocation did not preserve paths or options.'
+    }
+    if ($child.Output -notmatch 'DEBUG:') {
+        throw 'Script execution trace was not captured.'
+    }
+
+    $command = Get-FolderSettingsCommand -ScriptPath $mock -Mode Backup -XmlFile $xml `
+        -Folder $folder -Audit $false -Preview $false
+    $child = Invoke-TestCommand -PowerShell $powershell -Command $command
+    if ($child.ExitCode -ne 0) { throw "Non-preview invocation failed: $($child.ErrorOutput)" }
+    $resultLine = @($child.Output -split '\r?\n' | Where-Object { $_ -match '^RESULT:' })
+    if ($resultLine.Count -ne 1) { throw "Missing invocation output: $($child.Output)" }
+    $result = "$($resultLine[0])".Substring(7) | ConvertFrom-Json
+    if ($result.Preview -or $result.IncludeAudit -or -not $result.ShouldProcess) {
+        throw 'Non-preview invocation must run without a confirmation prompt or audit switch.'
+    }
+
+    $command = Get-FolderSettingsCommand -ScriptPath $mock -Mode Restore -XmlFile $xml `
+        -Folder '' -Audit $false -Preview $false
+    $child = Invoke-TestCommand -PowerShell $powershell -Command $command
+    if ($child.ExitCode -eq 0 -or $child.ErrorOutput -notmatch 'Mock restore failed') {
+        throw "Script errors must be reported with a nonzero exit code: $($child.ErrorOutput)"
+    }
+
+    $streamCommand = '1..500 | ForEach-Object { [Console]::Out.WriteLine("out-$_"); [Console]::Error.WriteLine("err-$_") }'
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($streamCommand))
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $powershell
+    $info.Arguments = "-NoProfile -NonInteractive -Command `"& ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('$encoded'))))`""
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $script:capturedLines = New-Object 'System.Collections.Generic.List[string]'
+    $script:logError = $false
+    $script:process = [Diagnostics.Process]::Start($info)
+    try {
+        $script:stdoutTask = $script:process.StandardOutput.ReadLineAsync()
+        $script:stderrTask = $script:process.StandardError.ReadLineAsync()
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $script:process.HasExited -or $null -ne $script:stdoutTask -or $null -ne $script:stderrTask) {
+            if ($watch.Elapsed.TotalSeconds -gt 30) { throw 'Timed out draining child process output.' }
+            Read-ProcessOutput 'stdout'
+            Read-ProcessOutput 'stderr'
+            Start-Sleep -Milliseconds 5
+        }
+        if ($script:logError -or $script:process.ExitCode -ne 0 -or
+            @($script:capturedLines | Where-Object { $_ -match '^stdout: out-\d+$' }).Count -ne 500 -or
+            @($script:capturedLines | Where-Object { $_ -match '^stderr: err-\d+$' }).Count -ne 500) {
+            throw 'The output reader did not capture both process streams completely.'
+        }
+    } finally {
+        if (-not $script:process.HasExited) { $script:process.Kill() }
+        $script:process.Dispose()
+    }
+    Write-Output 'FolderSettings GUI helper tests passed.'
+} finally {
+    Remove-Item -LiteralPath $mock -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $directory -ErrorAction SilentlyContinue
+}

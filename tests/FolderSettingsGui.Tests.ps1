@@ -5,18 +5,14 @@ $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($gui, [ref] $tokens, [ref] $errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in 'ConvertTo-PowerShellLiteral', 'Get-NewBackupXmlPath', 'Get-FolderSettingsCommand', 'Read-ProcessOutput') {
+foreach ($name in 'ConvertTo-PowerShellLiteral', 'Get-NewBackupXmlPath', 'Get-FolderSettingsCommand',
+        'Read-ProcessOutput', 'Add-LogRow', 'Write-OperationLog') {
     $definition = $ast.Find({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
     }, $true)
     if (-not $definition) { throw "Missing function: $name" }
     Invoke-Expression $definition.Extent.Text
-}
-
-function Write-OperationLog {
-    param([string] $Message)
-    [void] $script:capturedLines.Add($Message)
 }
 
 function Invoke-TestCommand {
@@ -44,6 +40,40 @@ function Invoke-TestCommand {
 $directory = Join-Path ([IO.Path]::GetTempPath()) ("folder-settings-test-" + [guid]::NewGuid().ToString('N'))
 [void] [IO.Directory]::CreateDirectory($directory)
 try {
+    $script:logRows = New-Object 'System.Collections.ObjectModel.ObservableCollection[object]'
+    $Output = New-Object PSObject
+    $Output | Add-Member -MemberType ScriptMethod -Name ScrollIntoView -Value { param($row) }
+    $script:logError = $false
+    $stream = New-Object IO.MemoryStream
+    $script:logWriter = New-Object IO.StreamWriter($stream)
+    Write-OperationLog -Source 'stderr' -Message 'Example error'
+    $row = $script:logRows[0]
+    if ($row.Time -notmatch '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$' -or
+        $row.Source -ne 'stderr' -or $row.Message -ne 'Example error') {
+        throw 'Log table must contain the timestamp, source and complete message.'
+    }
+    $stream.Position = 0
+    $reader = New-Object IO.StreamReader($stream)
+    if ($reader.ReadToEnd() -notmatch '^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \[stderr\] Example error') {
+        throw 'The saved log must use the requested time format and contain the source and message.'
+    }
+    $reader.Dispose()
+    Write-OperationLog -Message 'Write after close'
+    if (-not $script:logError -or
+        @($script:logRows | Where-Object { $_.Source -eq 'ERROR' -and $_.Message -like '*Cannot write*' }).Count -ne 1) {
+        throw 'Log write errors must be visible in the table.'
+    }
+    $script:logWriter = $null
+    for ($i = 0; $i -lt 5000; $i++) { Add-LogRow 'time' 'test' "line-$i" }
+    if ($script:logRows.Count -ne 5000 -or $script:logRows[4999].Message -ne 'line-4999') {
+        throw 'The log table must retain at most the latest 5000 rows.'
+    }
+
+    function Write-OperationLog {
+        param([string] $Message, [string] $Source = 'GUI')
+        [void] $script:capturedLines.Add("${Source}: $Message")
+    }
+
     $first = Get-NewBackupXmlPath $directory
     $second = Get-NewBackupXmlPath $directory
     if ($first -eq $second -or [IO.Path]::GetExtension($first) -ne '.xml' -or

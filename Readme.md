@@ -1,9 +1,15 @@
 # VismaExtra
 
-En samling skript:
+En samling PowerShell-skript för Visma-klientinstallationer och för säkerhetskopiering/återställning av Windows-mappinställningar.
 
-- [`p-clients.ps1`](p-clients.ps1) skapar installationskommandon för Visma-klienterna PPP, PUD och PFH.
-- [`FolderSettings.ps1`](FolderSettings.ps1) säkerhetskopierar och återställer NTFS-säkerhet för en lokal mapp och inställningar för SMB-delningar som pekar direkt på mappen.
+## Skript i repository
+
+| Skript | Syfte | Körning |
+|---|---|---|
+| [`p-clients.ps1`](p-clients.ps1) | Genererar kommandorader för tyst installation av Visma PPP, PUD och PFH. Skapare: John Hammarroth. | Windows PowerShell eller PowerShell med kundens och SQL-serverns värden som parametrar. |
+| [`FolderSettings.ps1`](FolderSettings.ps1) | Säkerhetskopierar och återställer NTFS-säkerhet, SACL och direkta SMB-delningar för en lokal mapp. Version 1.0, av Christian Damberg på Telia Cygate AB 2026-12-09. | Startas manuellt i Windows PowerShell 5.1 som administratör. |
+| [`FolderSettingsGui.ps1`](FolderSettingsGui.ps1) | WPF-gränssnitt för säkerhetskopiering, återställning och förhandsgranskning via `FolderSettings.ps1`. Version 1.0, av Christian Damberg på Telia Cygate AB 2026-12-09. | Startas i Windows PowerShell 5.1; begär administratörsbehörighet och måste ligga bredvid `FolderSettings.ps1`. |
+| [`tests/FolderSettingsGui.Tests.ps1`](tests/FolderSettingsGui.Tests.ps1) | Kontrollerar GUI-hjälpfunktioner, kommandoanrop, loggning och hantering av underprocessens utdata. | Körs lokalt i Windows PowerShell 5.1. |
 
 ## p-clients.ps1
 
@@ -42,9 +48,39 @@ Granska utdata och verifiera installationsvärden, MSI-filer och instanstransfor
 
 **Skriptet säkerhetskopierar inte filernas innehåll.** Använd separat säkerhetskopiering för data.
 
+Skriptets hjälptext har följande sammanfattning:
+
+```text
+Säkerhetskopierar eller återställer en lokal mapps NTFS-säkerhet och
+SMB-delningar som pekar direkt på mappen. Granskningsinställningar
+kan dessutom inkluderas.
+```
+
+Vid återställning återställs dessutom alla befintliga undermappar och filer så att de ärver från den återställda mappen. Skriptet tar bort uttryckliga barnbehörigheter och blockerad arvtagning men behåller barnobjektens ägare.
+
 ### Grafiskt gränssnitt
 
 Starta `FolderSettingsGui.ps1` i Windows PowerShell 5.1. Gränssnittet begär administratörsbehörighet om det inte redan körs som administratör. `FolderSettings.ps1` måste ligga kvar i samma katalog; GUI:t anropar originalskriptet och ersätter eller ändrar det inte.
+
+```powershell
+cd C:\Scripts\VismaExtra
+.\FolderSettingsGui.ps1
+```
+
+GUI:t har två lägen:
+
+- **Backup:** välj en befintlig lokal mapp och en katalog för XML-filen. Filnamnet skapas automatiskt från enhetsbokstaven och den punktseparerade sökvägen, till exempel `c-test.test.xml`.
+- **Restore:** välj en befintlig XML-fil. En mappsökväg kan anges för kontroll; om den utelämnas läses målmappen från XML-filen.
+
+Kryssrutorna i GUI:t motsvarar `-IncludeAudit`, `-WhatIf` och utökad loggning:
+
+| Alternativ | Effekt |
+|---|---|
+| `Include auditing (SACL) in backup` | Lägg till granskningsposterna i XML-backupen. Alternativet är tillgängligt endast i Backup-läge. |
+| `Preview only (WhatIf)` | Kör originalskriptet med `-WhatIf`; ingen backupfil skapas eller återställning utförs. |
+| `Detailed logging` | Aktiverar PowerShell `Set-PSDebug -Trace 1`, som lägger till exekveringsspårning i tabellen och loggfilen. |
+
+GUI:t startar `FolderSettings.ps1` i ett separat Windows PowerShell-fönster utan synlig konsol och läser både standardutdata och felutdata till loggvyn. Körningen kan inte avbrytas eller ändras via GUI:t; fönstret kan inte stängas förrän underprocessen har avslutats. När körningen är klar anges en status som `Completed`, `Failed`, `Preview completed` eller `Finished; log or output error`.
 
 Välj **Backup**, ange mappen och en lokal backupkatalog utanför den. GUI:t skapar automatiskt ett XML-filnamn från mappsökvägen, till exempel `c:\test\test` blir `c-test.test.xml`, och skapar katalogen vid behov. Standardkatalogen är samma katalog som skriptet; välj en annan om den är en nätverkssökväg, ligger i mappen som säkerhetskopieras eller inte är skrivbar. Den genererade sökvägen visas före körningen och i loggen. Befintliga backuper skrivs inte över: flytta eller byt namn på den gamla filen, eller välj en annan backupkatalog. Olika mappsökvägar kan ge samma filnamn eftersom både punkter och mappseparatorer blir punkter.
 
@@ -127,3 +163,24 @@ Bekräfta när PowerShell frågar. Skriptet återställer och verifierar mappens
 - Endast SMB-delningar som pekar direkt på målmappen omfattas. DFS, klustrade, administrativa och tillfälliga delningar samt serverövergripande SMB-konfiguration ingår inte. Upptäcks en direkt delning som inte stöds avbryts säkerhetskopieringen.
 - Junctions och symboliska länkar under målmappen får sina behörigheter återställda som länkar, men skriptet följer dem inte.
 - Stödet för enskilda SMB-inställningar beror på målserverns `SmbShare`-modul. Återställningen kan avbrytas om sparade inställningar inte stöds eller verifieringen misslyckas.
+
+## GUI-testskript
+
+[`tests/FolderSettingsGui.Tests.ps1`](tests/FolderSettingsGui.Tests.ps1) är ett lokalt testskript för hjälpfunktionerna i `FolderSettingsGui.ps1`. Det läser och utvärderar GUI-funktionerna utan att utgå från en hel WPF-skärmbild och använder sedan ett Windows PowerShell-underprocessmock för att verifiera parametern och in-/utdataflödet.
+
+Testet kontrollerar bland annat:
+
+- tidsformat, källa och meddelandefält i operationstabellen;
+- att fullständig loggning sparas och att de senaste 5 000 tabellraderna behålls;
+- genereringen av säkra, deterministiska XML-filnamn;
+- att sökvägar och apostrof-tecken förs vidare till underprocessen utan att tolkas som kommandon;
+- att Backup och Restore får rätt parametrar, inklusive `-WhatIf`, granskningsval och detaljerad loggning;
+- att fel i en underprocess rapporteras med en avvikande exitkod;
+- att både standardutdata och felutdata läses komplett;
+- att detaljloggning lägger till och avslutar PowerShell-spårning som förväntat.
+
+Det kräver Windows och Windows PowerShell 5.1. Kör testet från repositoryts rot:
+
+```powershell
+.\tests\FolderSettingsGui.Tests.ps1
+```

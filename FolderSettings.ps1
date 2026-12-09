@@ -12,6 +12,10 @@ the restored folder (explicit permissions and blocked inheritance are removed).
 .EXAMPLE
 .\FolderSettings.ps1 -Mode Restore -XmlPath 'C:\Backups\Data.xml'
 .NOTES
+Author: Christian Damberg
+Company: Telia Cygate AB
+Date: 2026-12-09
+Version: 1.0
 Run elevated on each Windows computer, using Windows PowerShell 5.1.
 The folder must already exist when restoring. Back up XML outside the folder.
 The backup can be restored on another computer at the same local path.

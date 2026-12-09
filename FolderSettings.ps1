@@ -2,7 +2,7 @@
 #requires -RunAsAdministrator
 <#
 .SYNOPSIS
-Back up or restore a local folder's NTFS security and direct SMB shares.
+Back up or restore a local folder's NTFS security and direct SMB shares, optionally including auditing settings.
 Restore also resets every existing subfolder and file to inherit only from
 the restored folder (explicit permissions and blocked inheritance are removed).
 .EXAMPLE

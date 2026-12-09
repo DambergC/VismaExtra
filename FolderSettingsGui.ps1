@@ -1,3 +1,17 @@
+<#
+.SYNOPSIS
+Graphical interface for backing up and restoring local folder security and direct SMB shares.
+.DESCRIPTION
+Runs FolderSettings.ps1 with the selected backup or restore options. The interface
+supports optional SACL backup, WhatIf previews, generated backup filenames, and
+timestamped operation logs.
+.EXAMPLE
+.\FolderSettingsGui.ps1
+.NOTES
+Requires Windows PowerShell 5.1 on Windows. The GUI requests administrator
+privileges when it is not already running elevated. Keep FolderSettings.ps1 in
+the same directory as this script.
+#>
 #requires -Version 5.1
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()

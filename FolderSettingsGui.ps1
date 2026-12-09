@@ -50,8 +50,23 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
         <ColumnDefinition Width="*"/>
         <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
-      <TextBlock Grid.Column="0" Text="Folder path (optional for restore)" VerticalAlignment="Center"/>
-      <TextBox x:Name="FolderPath" Grid.Column="1" MinWidth="300" Padding="5"/>
+      <TextBlock Grid.Column="0" Text="Folder path" VerticalAlignment="Center"/>
+      <Grid Grid.Column="1" MinWidth="300">
+        <TextBox x:Name="FolderPath" Padding="5"/>
+        <TextBlock Text="Required for backup; optional for restore" Margin="6,0"
+                   VerticalAlignment="Center" Foreground="Gray" IsHitTestVisible="False">
+          <TextBlock.Style>
+            <Style TargetType="TextBlock">
+              <Setter Property="Visibility" Value="Collapsed"/>
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding Text, ElementName=FolderPath}" Value="">
+                  <Setter Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </TextBlock.Style>
+        </TextBlock>
+      </Grid>
       <Button x:Name="BrowseFolder" Grid.Column="2" Content="Browse..." Margin="8,0,0,0"
               Padding="12,5"/>
     </Grid>
@@ -75,15 +90,30 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
       <TextBlock x:Name="WarningText" TextWrapping="Wrap"/>
     </Border>
     <GroupBox Grid.Row="6" Header="Operation log" Margin="0,0,0,12">
-      <TextBox x:Name="Output" IsReadOnly="True" TextWrapping="Wrap"
-               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
-               FontFamily="Consolas" Padding="8"/>
+      <DataGrid x:Name="Output" IsReadOnly="True" AutoGenerateColumns="False"
+                CanUserAddRows="False" CanUserDeleteRows="False"
+                HeadersVisibility="Column" FontFamily="Consolas"
+                EnableRowVirtualization="True" ScrollViewer.HorizontalScrollBarVisibility="Auto">
+        <DataGrid.Columns>
+          <DataGridTextColumn Header="Time" Binding="{Binding Time}" Width="165"/>
+          <DataGridTextColumn Header="Source" Binding="{Binding Source}" Width="75"/>
+          <DataGridTextColumn Header="Message" Binding="{Binding Message}" Width="*">
+            <DataGridTextColumn.ElementStyle>
+              <Style TargetType="TextBlock">
+                <Setter Property="TextWrapping" Value="Wrap"/>
+              </Style>
+            </DataGridTextColumn.ElementStyle>
+          </DataGridTextColumn>
+        </DataGrid.Columns>
+      </DataGrid>
     </GroupBox>
-    <DockPanel Grid.Row="7">
-      <TextBlock x:Name="Status" VerticalAlignment="Center" Text="Ready"/>
-      <Button x:Name="Run" Content="Run" DockPanel.Dock="Right" MinWidth="110"
-              Padding="18,7" FontWeight="SemiBold"/>
-    </DockPanel>
+    <Grid Grid.Row="7">
+      <TextBlock x:Name="Status" VerticalAlignment="Center" Text="Ready" Margin="0,0,180,0"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button x:Name="Run" Content="Run" Width="70" Padding="8,4" FontWeight="SemiBold"/>
+        <Button x:Name="Close" Content="Close" Width="70" Padding="8,4" Margin="8,0,0,0"/>
+      </StackPanel>
+    </Grid>
   </Grid>
 </Window>
 '@
@@ -92,7 +122,7 @@ $reader = New-Object System.Xml.XmlNodeReader $xaml
 $window = [Windows.Markup.XamlReader]::Load($reader)
 foreach ($name in 'BackupMode', 'RestoreMode', 'FolderPath', 'BrowseFolder', 'XmlLabel',
         'XmlPath', 'BrowseXml', 'IncludeAudit', 'WhatIf', 'WarningText',
-        'Output', 'Status', 'Run') {
+        'Output', 'Status', 'Run', 'Close') {
     Set-Variable -Name $name -Value $window.FindName($name)
 }
 
@@ -138,7 +168,7 @@ try {
 "@
 }
 
-$script:backupDirectory = Join-Path $env:ProgramData 'FolderSettings\Backups'
+$script:backupDirectory = $PSScriptRoot
 $script:restoreXml = ''
 $script:displayedMode = 'Backup'
 $XmlPath.Text = $script:backupDirectory
@@ -148,26 +178,33 @@ $script:logError = $false
 $script:currentPreview = $false
 $script:stdoutTask = $null
 $script:stderrTask = $null
+$script:logRows = New-Object 'System.Collections.ObjectModel.ObservableCollection[object]'
+$Output.ItemsSource = $script:logRows
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(150)
 
+function Add-LogRow {
+    param([string] $Time, [string] $Source, [string] $Message)
+    if ($script:logRows.Count -ge 5000) { $script:logRows.RemoveAt(0) }
+    $row = [pscustomobject]@{ Time = $Time; Source = $Source; Message = $Message }
+    $script:logRows.Add($row)
+    $Output.ScrollIntoView($row)
+}
+
 function Write-OperationLog {
-    param([string] $Message)
-    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'), $Message
+    param([string] $Message, [string] $Source = 'GUI')
+    $time = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+    $line = '[{0}] [{1}] {2}' -f $time, $Source, $Message
     if ($script:logWriter -and -not $script:logError) {
         try {
             $script:logWriter.WriteLine($line)
             $script:logWriter.Flush()
         } catch {
             $script:logError = $true
-            $Output.AppendText("ERROR: Cannot write the operation log: $($_.Exception.Message)`r`n")
+            Add-LogRow $time 'ERROR' "Cannot write the operation log: $($_.Exception.Message)"
         }
     }
-    if ($Output.Text.Length -gt 200000) {
-        $Output.Text = $Output.Text.Substring($Output.Text.Length - 100000)
-    }
-    $Output.AppendText($line + [Environment]::NewLine)
-    $Output.ScrollToEnd()
+    Add-LogRow $time $Source $Message
 }
 
 function Update-Mode {
@@ -239,7 +276,7 @@ function Read-ProcessOutput {
                 Set-Variable -Name $taskName -Scope Script -Value $null
                 break
             }
-            Write-OperationLog ("{0}: {1}" -f $Stream, $line)
+            Write-OperationLog -Source $Stream -Message $line
             Set-Variable -Name $taskName -Scope Script -Value $reader.ReadLineAsync()
         } catch {
             Write-OperationLog "ERROR reading ${Stream}: $($_.Exception.Message)"
@@ -263,7 +300,7 @@ $timer.Add_Tick({
             try { $script:logWriter.Dispose() }
             catch {
                 $script:logError = $true
-                $Output.AppendText("ERROR closing operation log: $($_.Exception.Message)`r`n")
+                Add-LogRow (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') 'ERROR' "Cannot close operation log: $($_.Exception.Message)"
             }
             $script:logWriter = $null
         }
@@ -287,6 +324,8 @@ $window.Add_Closing({
     }
 })
 
+$Close.Add_Click({ $window.Close() })
+
 $Run.Add_Click({
     $mode = if ($BackupMode.IsChecked) { 'Backup' } else { 'Restore' }
     $folder = $FolderPath.Text.Trim()
@@ -300,14 +339,14 @@ $Run.Add_Click({
             if ($destination -notmatch '^[A-Za-z]:\\' -or $folder -notmatch '^[A-Za-z]:\\') {
                 throw 'Use absolute local paths for the folder and backup directory.'
             }
-            $directory = [IO.Path]::GetFullPath($destination).TrimEnd('\')
+            $directory = [IO.Path]::GetFullPath($destination)
             $target = [IO.Path]::GetFullPath($folder).TrimEnd('\')
             $item = Get-Item -LiteralPath $target -Force -ErrorAction Stop
             if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
                 $target -eq [IO.Path]::GetPathRoot($item.FullName).TrimEnd('\')) {
                 throw 'The target must be an existing local directory, not a volume root, junction, or symbolic link.'
             }
-            if ($directory -eq $target -or $directory.StartsWith(
+            if ($directory.TrimEnd('\') -eq $target -or $directory.StartsWith(
                     $target + '\', [StringComparison]::OrdinalIgnoreCase)) {
                 throw 'Choose a backup directory outside the folder being backed up.'
             }
@@ -333,13 +372,13 @@ $Run.Add_Click({
         [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Warning)
     if ($answer -ne [System.Windows.MessageBoxResult]::Yes) { return }
 
-    $Output.Clear()
+    $script:logRows.Clear()
     $script:logError = $false
     $script:currentPreview = $preview
     try {
         $logDirectory = Join-Path $env:ProgramData 'FolderSettings\Logs'
         [void] [IO.Directory]::CreateDirectory($logDirectory)
-        $logPath = Join-Path $logDirectory ('FolderSettings-{0}-{1}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), [guid]::NewGuid().ToString('N'))
+        $logPath = Join-Path $logDirectory ('FolderSettings-{0}-{1}.log' -f (Get-Date -Format 'yyyy-MM-dd-HH-mm-ss'), [guid]::NewGuid().ToString('N'))
         $file = New-Object IO.FileStream($logPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
         $script:logWriter = New-Object IO.StreamWriter($file, (New-Object System.Text.UTF8Encoding($false)))
         Write-OperationLog "Log file: $logPath"

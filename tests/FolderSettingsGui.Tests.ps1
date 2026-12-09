@@ -111,12 +111,12 @@ Write-Output ('RESULT:' + (ConvertTo-Json -Compress -InputObject $result))
         $result.XmlPath -cne $xml -or -not $result.IncludeAudit -or -not $result.Preview -or $result.ShouldProcess) {
         throw 'Invocation did not preserve paths or options.'
     }
-    if ($child.Output -notmatch 'DEBUG:') {
-        throw 'Script execution trace was not captured.'
+    if ($child.Output -match 'DEBUG:' -or $child.ErrorOutput -match 'DEBUG:') {
+        throw 'Normal logging must not include a PowerShell execution trace.'
     }
 
     $command = Get-FolderSettingsCommand -ScriptPath $mock -Mode Backup -XmlFile $xml `
-        -Folder $folder -Audit $false -Preview $false
+        -Folder $folder -Audit $false -Preview $false -DetailedLog $true
     $child = Invoke-TestCommand -PowerShell $powershell -Command $command
     if ($child.ExitCode -ne 0) { throw "Non-preview invocation failed: $($child.ErrorOutput)" }
     $resultLine = @($child.Output -split '\r?\n' | Where-Object { $_ -match '^RESULT:' })
@@ -125,12 +125,20 @@ Write-Output ('RESULT:' + (ConvertTo-Json -Compress -InputObject $result))
     if ($result.Preview -or $result.IncludeAudit -or -not $result.ShouldProcess) {
         throw 'Non-preview invocation must run without a confirmation prompt or audit switch.'
     }
+    if ($child.Output -notmatch 'DEBUG:') {
+        throw 'Detailed logging must include the PowerShell execution trace.'
+    }
 
-    $command = Get-FolderSettingsCommand -ScriptPath $mock -Mode Restore -XmlFile $xml `
-        -Folder '' -Audit $false -Preview $false
-    $child = Invoke-TestCommand -PowerShell $powershell -Command $command
-    if ($child.ExitCode -eq 0 -or $child.ErrorOutput -notmatch 'Mock restore failed') {
-        throw "Script errors must be reported with a nonzero exit code: $($child.ErrorOutput)"
+    foreach ($detailed in @($false, $true)) {
+        $command = Get-FolderSettingsCommand -ScriptPath $mock -Mode Restore -XmlFile $xml `
+            -Folder '' -Audit $false -Preview $false -DetailedLog $detailed
+        $child = Invoke-TestCommand -PowerShell $powershell -Command $command
+        if ($child.ExitCode -eq 0 -or $child.ErrorOutput -notmatch 'Mock restore failed') {
+            throw "Script errors must be reported with a nonzero exit code: $($child.ErrorOutput)"
+        }
+        if (([bool] ($child.Output -match 'DEBUG:')) -ne $detailed) {
+            throw 'Trace output must match the detailed logging selection on failure.'
+        }
     }
 
     $streamCommand = '1..500 | ForEach-Object { [Console]::Out.WriteLine("out-$_"); [Console]::Error.WriteLine("err-$_") }'

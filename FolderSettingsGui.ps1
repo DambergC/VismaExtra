@@ -84,6 +84,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
     <StackPanel Grid.Row="4" Margin="145,0,0,12">
       <CheckBox x:Name="IncludeAudit" Content="Include auditing (SACL) in backup"/>
       <CheckBox x:Name="WhatIf" Content="Preview only (WhatIf)" Margin="0,8,0,0"/>
+      <CheckBox x:Name="DetailedLog" Content="Detailed logging (includes PowerShell execution trace)" Margin="0,8,0,0"/>
     </StackPanel>
     <Border Grid.Row="5" Background="#FFF4E5" BorderBrush="#E6B566" BorderThickness="1"
             Padding="10" Margin="0,0,0,12">
@@ -121,7 +122,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
 $reader = New-Object System.Xml.XmlNodeReader $xaml
 $window = [Windows.Markup.XamlReader]::Load($reader)
 foreach ($name in 'BackupMode', 'RestoreMode', 'FolderPath', 'BrowseFolder', 'XmlLabel',
-        'XmlPath', 'BrowseXml', 'IncludeAudit', 'WhatIf', 'WarningText',
+        'XmlPath', 'BrowseXml', 'IncludeAudit', 'WhatIf', 'DetailedLog', 'WarningText',
         'Output', 'Status', 'Run', 'Close') {
     Set-Variable -Name $name -Value $window.FindName($name)
 }
@@ -144,7 +145,8 @@ function Get-FolderSettingsCommand {
         [string] $XmlFile,
         [string] $Folder,
         [bool] $Audit,
-        [bool] $Preview
+        [bool] $Preview,
+        [bool] $DetailedLog
     )
     @"
 `$parameters = @{
@@ -156,14 +158,14 @@ function Get-FolderSettingsCommand {
 $(if ($Folder) { "`$parameters.FolderPath = $(ConvertTo-PowerShellLiteral $Folder)" })
 $(if ($Audit) { '$parameters.IncludeAudit = $true' })
 try {
-    Set-PSDebug -Trace 1
+    $(if ($DetailedLog) { 'Set-PSDebug -Trace 1' })
     & $(ConvertTo-PowerShellLiteral $ScriptPath) @parameters
 } catch {
     [Console]::Error.WriteLine(`$_.ToString())
     [Console]::Error.WriteLine(`$_.ScriptStackTrace)
     exit 1
 } finally {
-    Set-PSDebug -Off
+    $(if ($DetailedLog) { 'Set-PSDebug -Off' })
 }
 "@
 }
@@ -311,6 +313,7 @@ $timer.Add_Tick({
         $Run.IsEnabled = $true
         $BackupMode.IsEnabled = $true
         $RestoreMode.IsEnabled = $true
+        $DetailedLog.IsEnabled = $true
     }
 })
 
@@ -332,6 +335,7 @@ $Run.Add_Click({
     $destination = $XmlPath.Text.Trim()
     $preview = [bool] $WhatIf.IsChecked
     $audit = $mode -eq 'Backup' -and [bool] $IncludeAudit.IsChecked
+    $detailed = [bool] $DetailedLog.IsChecked
     try {
         if (-not $destination) { throw 'Select a backup directory or an XML settings file.' }
         if ($mode -eq 'Backup') {
@@ -382,18 +386,27 @@ $Run.Add_Click({
         $file = New-Object IO.FileStream($logPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
         $script:logWriter = New-Object IO.StreamWriter($file, (New-Object System.Text.UTF8Encoding($false)))
         Write-OperationLog "Log file: $logPath"
-        Write-OperationLog "Mode: $mode; preview: $preview; include audit: $audit"
-        Write-OperationLog "Folder: $folder"
-        Write-OperationLog "XML: $xmlFile"
+        if ($mode -eq 'Restore') {
+            $action = if ($preview) { 'Previewing' } else { 'Starting' }
+            Write-OperationLog "$action restore of NTFS security, inherited child permissions, and SMB shares from: $xmlFile"
+        } else {
+            $action = if ($preview) { 'Previewing' } else { 'Starting' }
+            Write-OperationLog "$action backup of folder security and SMB shares for: $folder"
+            Write-OperationLog "Backup XML: $xmlFile"
+        }
+        if ($detailed) {
+            Write-OperationLog "Mode: $mode; preview: $preview; include audit: $audit"
+            Write-OperationLog "Folder: $folder"
+        }
         if ($script:logError) { throw 'Could not write the operation log.' }
         if ($mode -eq 'Backup' -and -not $preview) {
-            Write-OperationLog "Creating backup directory if needed: $directory"
+            if ($detailed) { Write-OperationLog "Creating backup directory if needed: $directory" }
             [void] [IO.Directory]::CreateDirectory($directory)
         }
         if ($script:logError) { throw 'Could not write the operation log.' }
 
         $command = Get-FolderSettingsCommand -ScriptPath $scriptPath -Mode $mode `
-            -XmlFile $xmlFile -Folder $folder -Audit $audit -Preview $preview
+            -XmlFile $xmlFile -Folder $folder -Audit $audit -Preview $preview -DetailedLog $detailed
         $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
         $startInfo = New-Object System.Diagnostics.ProcessStartInfo
         $startInfo.FileName = Join-Path $PSHOME 'powershell.exe'
@@ -403,7 +416,7 @@ $Run.Add_Click({
         $startInfo.CreateNoWindow = $true
         $startInfo.RedirectStandardOutput = $true
         $startInfo.RedirectStandardError = $true
-        Write-OperationLog 'Starting original FolderSettings.ps1 with execution tracing.'
+        if ($detailed) { Write-OperationLog 'Starting original FolderSettings.ps1 with execution tracing.' }
         if ($script:logError) { throw 'Could not write the operation log.' }
         $script:process = New-Object System.Diagnostics.Process
         $script:process.StartInfo = $startInfo
@@ -414,6 +427,7 @@ $Run.Add_Click({
         $Run.IsEnabled = $false
         $BackupMode.IsEnabled = $false
         $RestoreMode.IsEnabled = $false
+        $DetailedLog.IsEnabled = $false
         $timer.Start()
     } catch {
         Write-OperationLog "ERROR: $($_.Exception.Message)"

@@ -42,6 +42,12 @@ Granska utdata och verifiera installationsvärden, MSI-filer och instanstransfor
 
 **Skriptet säkerhetskopierar inte filernas innehåll.** Använd separat säkerhetskopiering för data.
 
+### Grafiskt gränssnitt
+
+Starta `FolderSettingsGui.ps1` i Windows PowerShell 5.1. Gränssnittet begär administratörsbehörighet om det inte redan körs som administratör. `FolderSettings.ps1` måste ligga kvar i samma katalog; GUI:t anropar originalskriptet och ersätter eller ändrar det inte.
+
+Välj **Backup** eller **Restore**, ange mapp och XML-fil och klicka på **Run**. Vid återställning är mappsökvägen valfri; om den anges måste den stämma med sökvägen i backupen. Använd **Preview only (WhatIf)** för att förhandsgranska innan en ändring genomförs. Återställning kan ändra behörigheter på alla undermappar och filer, så granska varningen och backupen noggrant.
+
 ### Viktigt före återställning
 
 **Återställning ändrar behörigheter på hela mappträdet.** Alla befintliga undermappar och filer återställs till att ärva behörigheter från den återställda mappen: uttryckliga behörigheter och blockerad arvtagning tas bort. Barnobjektens ägare behålls. Behörigheter som gäller enbart själva mappen ärvs inte av undermappar och filer.

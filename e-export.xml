@@ -1,0 +1,70 @@
+﻿<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04">
+  <Obj RefId="0">
+    <TN RefId="0">
+      <T>System.Management.Automation.PSCustomObject</T>
+      <T>System.Object</T>
+    </TN>
+    <MS>
+      <I32 N="Version">1</I32>
+      <S N="ComputerName">FS01</S>
+      <S N="FolderPath">E:\export</S>
+      <B N="IncludeAudit">false</B>
+      <S N="NtfsSddl">O:S-1-5-21-2894545198-2689067420-963482067-500G:DUD:AI(A;OICIID;FA;;;BA)(A;OICIID;FA;;;SY)(A;ID;FA;;;S-1-5-21-2894545198-2689067420-963482067-500)(A;OICIIOID;GA;;;CO)(A;OICIID;0x1200a9;;;BU)(A;CIID;LC;;;BU)(A;CIID;DC;;;BU)</S>
+      <Obj N="Shares" RefId="1">
+        <TN RefId="1">
+          <T>System.Object[]</T>
+          <T>System.Array</T>
+          <T>System.Object</T>
+        </TN>
+        <LST>
+          <Obj RefId="2">
+            <TNRef RefId="0" />
+            <MS>
+              <S N="Name">export$</S>
+              <Obj N="Settings" RefId="3">
+                <TN RefId="2">
+                  <T>System.Collections.Specialized.OrderedDictionary</T>
+                  <T>System.Object</T>
+                </TN>
+                <DCT>
+                  <En>
+                    <S N="Key">SecurityDescriptor</S>
+                    <S N="Value">O:BAG:DUD:(A;;0x1200a9;;;WD)</S>
+                  </En>
+                  <En>
+                    <S N="Key">Description</S>
+                    <S N="Value"></S>
+                  </En>
+                  <En>
+                    <S N="Key">ConcurrentUserLimit</S>
+                    <U32 N="Value">0</U32>
+                  </En>
+                  <En>
+                    <S N="Key">CachingMode</S>
+                    <S N="Value">Manual</S>
+                  </En>
+                  <En>
+                    <S N="Key">FolderEnumerationMode</S>
+                    <S N="Value">Unrestricted</S>
+                  </En>
+                  <En>
+                    <S N="Key">EncryptData</S>
+                    <B N="Value">false</B>
+                  </En>
+                  <En>
+                    <S N="Key">CompressData</S>
+                    <B N="Value">false</B>
+                  </En>
+                  <En>
+                    <S N="Key">LeasingMode</S>
+                    <S N="Value">Full</S>
+                  </En>
+                </DCT>
+              </Obj>
+            </MS>
+          </Obj>
+        </LST>
+      </Obj>
+    </MS>
+  </Obj>
+</Objs>
